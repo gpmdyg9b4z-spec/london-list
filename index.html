@@ -217,6 +217,10 @@
   .next-chip { min-height: 40px; padding: 8px 14px; border-radius: 20px; border: 1px solid rgba(139,111,71,0.4); background: #fff; color: #6e5636; font-family: var(--sans); font-size: 0.8rem; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .next-chip.active { background: #8b6f47; border-color: #8b6f47; color: #fff; }
   .next-note { font-size: 0.78rem; color: #6e5636; line-height: 1.45; margin-bottom: 12px; }
+  .planner-stale { padding: 12px 14px; margin-bottom: 12px; border: 1px solid #c0392b; border-radius: 10px; background: #fdf0ee; color: #1a1410; font-size: 0.82rem; line-height: 1.45; }
+  .planner-stale[hidden] { display: none; }
+  .planner-stale strong { color: #a5281b; }
+  .planner-stale button { display: block; min-height: 44px; margin-top: 10px; padding: 8px 14px; border-radius: 10px; border: 1px solid #c0392b; background: #fff; color: #a5281b; font-family: var(--sans); font-size: 0.82rem; cursor: pointer; }
   .next-card { background: #fff; border: 1px solid rgba(139,111,71,0.25); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
   .next-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
   .next-name { font-family: var(--serif); font-size: 1.15rem; color: #1a1410; }
@@ -290,6 +294,7 @@
     <input type="file" id="import-file" accept="application/json,.json" hidden onchange="readImportFile(this)">
     <div class="planner-box">
       <p class="backup-text"><strong>Planner data</strong> · <span id="planner-meta"></span><br>Your Getty shoots, On Foot posts and sales by area, for “Where next?”. It stays in this browser only.</p>
+      <p class="planner-stale" id="planner-stale" role="status" hidden></p>
       <button class="backup-btn" onclick="document.getElementById('planner-file').click()">Load planner data<small>Choose planner.json from iCloud Drive › London List</small></button>
       <button class="backup-btn" id="planner-remove-btn" onclick="removePlanner()" hidden>Remove planner data<small>“Where next?” then uses your list alone</small></button>
       <input type="file" id="planner-file" accept="application/json,.json" hidden onchange="readPlannerFile(this)">
@@ -314,6 +319,10 @@
       <button class="next-chip" id="next-trips" type="button" onclick="toggleTrips()" aria-pressed="false">Day trips too</button>
     </div>
     <p class="next-note" id="next-note"></p>
+    <div class="planner-stale" id="next-stale" role="status" hidden>
+      <span id="next-stale-text"></span>
+      <button type="button" onclick="closeNextSheet(); openBackupSheet()">Load newer planner data</button>
+    </div>
     <div id="next-list"></div>
     <div class="modal-actions">
       <button class="btn-cancel" onclick="closeNextSheet()">Close</button>
@@ -2131,6 +2140,7 @@ function startFresh() {
 // posts and how well each area's photos sell. The planner file is built on the Mac
 // by tools/build_planner.py and kept only in this browser; it is never part of the site.
 const PLANNER_KEY = 'll-planner';
+const PLANNER_STALE_DAYS = 30;   // about a month of new shoots, posts and sales
 const SEASONS = ['winter', 'winter', 'spring', 'spring', 'spring', 'summer', 'summer', 'summer', 'autumn', 'autumn', 'autumn', 'winter'];
 const SLOTS = [['early morning', 0, 9], ['morning', 9, 12], ['midday', 12, 14], ['afternoon', 14, 17], ['evening', 17, 24]];
 const SLOT_PREFERENCE = ['morning', 'early morning', 'evening', 'afternoon', 'midday'];
@@ -2176,6 +2186,25 @@ function removePlanner() {
 function refreshPlannerMeta() {
   document.getElementById('planner-meta').textContent = planner ? `built ${formatDate(planner.builtAt)}` : 'not loaded';
   document.getElementById('planner-remove-btn').hidden = !planner;
+  showStaleWarning('planner-stale', 'planner-stale');
+}
+// Whole days since the planner file was built, by the calendar; null when it has no usable date.
+function plannerAgeDays() {
+  const built = new Date(planner && planner.builtAt || NaN);
+  if (isNaN(built)) return null;
+  const midnight = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.max(0, Math.round((midnight(new Date()) - midnight(built)) / 864e5));
+}
+function showStaleWarning(boxId, textId) {
+  const days = planner ? plannerAgeDays() : 0;
+  const stale = days === null || days > PLANNER_STALE_DAYS;
+  document.getElementById(boxId).hidden = !stale;
+  const text = document.getElementById(textId);
+  text.textContent = '';
+  if (!stale) return;
+  const head = document.createElement('strong');
+  head.textContent = days === null ? 'Planner has no build date.' : `Planner is ${days} days old.`;
+  text.append(head, ' Newer shoots, posts and sales aren’t in it. Rebuild planner.json on the Mac, then load it here.');
 }
 
 function seasonOf(iso) { return SEASONS[Number(String(iso).slice(5, 7)) - 1] || ''; }
@@ -2318,6 +2347,7 @@ function renderNext() {
   document.getElementById('next-note').textContent = planner
     ? `Using your list, ${countShoots()} Getty shoots, ${countPosts()} On Foot posts and sales by area (planner data built ${dayMonthYear(planner.builtAt)}).`
     : 'Using your list only. Load planner data in Backup to add your Getty shoots, On Foot posts and sales.';
+  showStaleWarning('next-stale', 'next-stale-text');
 
   const box = document.getElementById('next-list');
   box.innerHTML = '';

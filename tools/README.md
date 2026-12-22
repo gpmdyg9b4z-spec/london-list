@@ -7,29 +7,40 @@ places still on your list. With planner data loaded it also weighs:
   (shoot folder names on the T7 and Samsung Backup drives, the Getty notes and
   sessions archive, times from the Lightroom catalogue)
 - **On Foot posts**: walks you've already written up (the blog's GitHub copy)
-- **Sales**: a 0–1 score for each area, from DeepMeta. Amounts and customer
-  names never leave the Mac.
+- **Sales**: a 0–1 score for each area, from a sales CSV that Sergio exports by
+  hand. Amounts and customer names never leave the Mac.
 
 The planner file is private. It goes to iCloud Drive and from there into Safari
 on the iPhone. It is never part of this repository or the website.
 
 ## Refresh it
 
-1. **Lightroom times** (after new shoots). Copy the catalogue, never use the live
-   one, then:
-   ```bash
-   python3 tools/build_planner.py --lr-catalog /path/to/copy/of/catalog.lrcat
-   ```
-   This writes `~/Documents/Projects/planner-data/lr-capture-times.json`.
-2. **Sales** (now and then). Ask Claude to harvest DeepMeta sales: it reads the
-   sales list in the signed-in browser pane, totals it per area there, and saves
-   `~/Documents/Projects/planner-data/deepmeta-sales.json`.
-3. **Build**:
+London List says so when the planner data is more than 30 days old.
+
+1. **Sales** (Sergio, by hand, now and then). Export the sales from DeepMeta and
+   save the file in `~/Downloads` as `dm-sales-YYYY-MM-DD.csv`. The newest date in
+   a file name wins. With no such file the planner builds without sales.
+2. **Build**, one command, with the T7 plugged in and Lightroom closed:
    ```bash
    python3 tools/build_planner.py
    ```
-   This writes `iCloud Drive › London List › planner.json`.
-4. On the iPhone: London List → ⇅ Backup → **Load planner data** → choose that file.
+   It updates the Lightroom times if the catalogue has changed (from a temporary
+   copy, about 5.5 GB, deleted afterwards), reads the shoots, the blog and the
+   sales file, and writes `iCloud Drive › London List › planner.json`. If the
+   catalogue can't be copied it says why and uses the times saved last time.
+   `--skip-lightroom` leaves that step out.
+3. On the iPhone: London List → ⇅ Backup → **Load planner data** → choose that file.
+
+**Nothing here needs Claude to open DeepMeta or Getty, and it must not**: not in
+any browser, not signed in by Sergio, not just to look. DeepMeta's terms rule out
+scripts, AI agents and browser automation on the account. Claude only reads files
+Sergio has exported, and never prints, quotes or commits the amounts or customer
+names in them.
+
+After changing the script, run its tests (made-up data only):
+```bash
+python3 tools/test_build_planner.py
+```
 
 ## Places
 
