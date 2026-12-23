@@ -29,6 +29,12 @@ class Build(unittest.TestCase):
                 w.writerow({'Contract name': 'Test', 'Sales date': date, 'Asset id': asset, 'Gross royalty': amount,
                             'Customer name': 'Invented Customer Ltd', 'Description': f'{asset}-{title}'})
 
+    def portfolio(self, rows):
+        with open(self.path('dm-portfolio-2026-02-01.csv'), 'w', encoding='utf-8-sig', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['Id', 'Title', 'Description', 'City', 'Deactivated'])
+            w.writerows(rows)
+
     def build(self, *extra, ok=True):
         r = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'build_planner.py'), '--downloads', self.dir,
                             '--getty', self.path('none'), '--shoots', self.path('none'), '--blog', self.path('none'),
@@ -52,9 +58,42 @@ class Build(unittest.TestCase):
             self.assertNotIn(private, everything)
         self.assertIn('1 sales rows had no readable amount', self.log)
 
+    def test_portfolio_counts_and_earnings_per_picture(self):
+        # Islington earns more in all, Greenwich more for each picture.
+        self.portfolio([(f'i{n}', 'Canal', 'A view in Islington.', 'London', 'false') for n in range(900)] +
+                       [(f'g{n}', 'Greenwich view', '', 'London', 'false') for n in range(200)] +
+                       [('g200', 'Greenwich view', '', 'London', 'true'),            # deactivated: not counted
+                        ('c1', 'Chelsea gallery', 'New York.', 'New York', 'false')])   # not our Chelsea
+        self.sales('2026-02-01', [('i1', '$60.00', 'Canal'), ('g1', '$50.00', 'Greenwich view')])
+        areas = self.build()['areas']
+        isl, gre = (next(a for k, a in areas.items() if w in k) for w in ('Islington', 'Greenwich'))
+        self.assertEqual((isl['pics'], gre['pics']), (900, 200))
+        self.assertEqual((isl['fruit'], gre['fruit']), (0.0, 1.0))
+        self.assertEqual(isl['sold'], ['Canal'])         # placed by its caption, through the asset id
+        self.assertFalse([k for k in areas if 'Chelsea' in k])
+        self.assertNotIn('60.0', self.read(self.out))
+
+    def test_one_lucky_sale_does_not_beat_a_steady_seller(self):
+        self.sales('2026-02-01', [('i1', '$2.00', 'Islington')] + [(f'g{n}', '$1.00', 'Greenwich') for n in range(500)])
+        self.portfolio([('i1', 'Islington', '', 'London', 'false')] +
+                       [(f'g{n}', 'Greenwich', '', 'London', 'false') for n in range(500)] +
+                       [(f'h{n}', 'Holland Park', '', 'London', 'false') for n in range(500)])
+        areas = self.build()['areas']
+        self.assertEqual(next(a['fruit'] for k, a in areas.items() if 'Greenwich' in k), 1.0)
+
+    def test_portfolio_without_sales(self):
+        self.portfolio([('1', 'Islington', '', 'London', 'false')])
+        planner = self.build()
+        self.assertEqual(planner['portfolio'], '2026-02-01')
+        area = next(iter(planner['areas'].values()))
+        self.assertEqual(area['pics'], 1)
+        self.assertNotIn('fruit', area)
+
     def test_builds_without_a_csv(self):
         self.assertEqual(self.build()['app'], 'london-list-planner')
         self.assertIn('building without sales', self.log)
+        self.assertIn('building without portfolio', self.log)
+        self.assertIsNone(self.build()['portfolio'])
 
     def test_wrong_columns_stop_and_keep_the_old_planner(self):
         self.build()

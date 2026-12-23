@@ -7,12 +7,13 @@ Reads, never writes, these sources:
   - Getty shoot notes and the sessions archive (older shoots, frame counts)
   - On Foot blog posts, from the GitHub copy of the blog (origin/main)
   - The newest sales CSV that Sergio exported by hand into ~/Downloads
-    (dm-sales-YYYY-MM-DD.csv). Optional. Nothing here, and nobody but Sergio,
-    opens the site it comes from: its terms rule out scripts and AI agents.
+    (dm-sales-YYYY-MM-DD.csv), and the newest portfolio CSV, likewise
+    (dm-portfolio-YYYY-MM-DD.csv). Both optional. Nothing here, and nobody but
+    Sergio, opens the site they come from: its terms rule out scripts and AI agents.
 
 Writes:
-  - planner.json for the phone: shoots, blog posts and a 0-1 sales score per
-    area. No money amounts and no customer names.
+  - planner.json for the phone: shoots, blog posts, a 0-1 sales score and a
+    count of his own pictures per area. No money amounts and no customer names.
 
 It also refreshes the saved Lightroom times when the catalogue has changed, from
 a temporary copy; the catalogue itself is never opened.
@@ -29,7 +30,7 @@ DEFAULTS = {
     # Shoot folders: several places, separated by '|'. Finished shoots move off the T7.
     'shoots': '/Volumes/Samsung PSSD T7/Getty Submissions|/Volumes/Samsung Backup/Getty Submissions',
     'blog': os.path.join(HOME, 'Documents/Projects/on-foot-blog'),
-    'downloads': os.path.join(HOME, 'Downloads'),   # where the exported sales CSVs are
+    'downloads': os.path.join(HOME, 'Downloads'),   # where the exported CSVs are
     'catalog': '/Volumes/Samsung PSSD T7/Lightroom Catalog/*.lrcat',
     'lr': os.path.join(HOME, 'Documents/Projects/planner-data/lr-capture-times.json'),
     'out': os.path.join(HOME, 'Library/Mobile Documents/com~apple~CloudDocs/London List/planner.json'),
@@ -55,6 +56,9 @@ class Gazetteer:
                 names.append((self.clean(a.lstrip('!')).strip(), 'outside:' + key, a.startswith('!')))
         names.sort(key=lambda n: -len(n[0]))   # longest first: "cambridge square" before "cambridge"
         self.names = [(n, re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)"), key, need) for n, key, need in names]
+        self.starts = {}   # first word -> positions in self.names, so a text only meets names it could hold
+        for i, (n, *_) in enumerate(self.names):
+            self.starts.setdefault(re.search(r'\w+', n).group(), []).append(i)
 
     @staticmethod
     def clean(text):
@@ -67,8 +71,9 @@ class Gazetteer:
         t = self.clean(text)
         london = assume_london or 'london' in t
         hits = []
-        for name, rx, key, need in self.names:
-            if name not in t or (need and not london):   # the plain check first: it is much faster
+        for i in sorted({i for w in set(re.findall(r'\w+', t)) for i in self.starts.get(w, ())}):
+            name, rx, key, need = self.names[i]
+            if name not in t or (need and not london):
                 continue
             for m in rx.finditer(t):
                 hits.append((m.start(), key))
@@ -114,14 +119,15 @@ def getty_shoots(args, gaz, lr_times):
     arch = os.path.join(args.getty, 'getty-sessions-archive.md')
     if os.path.exists(arch):
         text = open(arch, encoding='utf-8', errors='replace').read()
+        known = {(d, tuple(gaz.find(place))) for d, place in map(parse_folder, folders)}
         for m in re.finditer(r"(20\d\d-\d\d-\d\d) (?:\d{1,2} )?([A-Z][A-Za-z.&' -]{2,40}?)(?= batch| folder| \(|[,.;:]|\n| -)", text):
             name = m.group(0).strip()
             pf = parse_folder(name)
             if not pf:
                 continue
             keys = tuple(gaz.find(pf[1]))
-            if keys and not any(parse_folder(f)[0] == pf[0] and tuple(gaz.find(parse_folder(f)[1])) == keys
-                                for f in folders):
+            if keys and (pf[0], keys) not in known:
+                known.add((pf[0], keys))
                 folders[name] = None
 
     # Frame counts and dateline areas from the shoot notes
@@ -260,23 +266,34 @@ def blog_posts(args, gaz):
 
 
 # ── Sales ──────────────────────────────────────────────────────────────────
-SALES_RX = re.compile(r'^dm-sales-(\d{4}-\d{2}-\d{2})\.csv$')
 SALES_COLUMNS = ('Asset id', 'Description', 'Gross royalty')
+PORTFOLIO_COLUMNS = ('Id', 'Title', 'Description', 'City', 'Deactivated')
+STEADY = 100   # a place's score leans on the average until it has well over this many pictures
 
-def newest_sales_file(folder):
-    """(path, date) of the latest dm-sales-YYYY-MM-DD.csv, going by its name, or None."""
+def newest_export(folder, kind):
+    """(path, date) of the latest dm-<kind>-YYYY-MM-DD.csv, going by its name, or None."""
     found = []
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
-        m = SALES_RX.match(name)
+        m = re.match(rf'^dm-{kind}-(\d{{4}}-\d{{2}}-\d{{2}})\.csv$', name)
         try:
             if m:
                 found.append((dt.date.fromisoformat(m.group(1)), os.path.join(folder, name)))
         except ValueError:
             pass   # not a real date
     if not found:
+        print(f'  no dm-{kind}-YYYY-MM-DD.csv in Downloads: building without {kind}', file=sys.stderr)
         return None
     date, path = max(found)
+    print(f'  {kind} from {os.path.basename(path)} ({(dt.date.today() - date).days} days old)', file=sys.stderr)
     return path, date
+
+
+def check_columns(path, rows, needed):
+    missing = [c for c in needed if c not in (rows.fieldnames or [])]
+    if missing:
+        sys.exit(f'{os.path.basename(path)} has no column called {", ".join(missing)}. '
+                 'Nothing was built; the planner file is as it was. Export it again, '
+                 'or move that file out of Downloads to build without it.')
 
 
 def amount(text):
@@ -289,11 +306,7 @@ def read_sales(path):
     assets, bad = {}, 0
     with open(path, encoding='utf-8-sig', newline='') as f:
         rows = csv.DictReader(f)
-        missing = [c for c in SALES_COLUMNS if c not in (rows.fieldnames or [])]
-        if missing:
-            sys.exit(f'{os.path.basename(path)} has no column called {", ".join(missing)}. '
-                     'Nothing was built; the planner file is as it was. Export the sales again, '
-                     'or move that file out of Downloads to build without it.')
+        check_columns(path, rows, SALES_COLUMNS)
         for row in rows:
             try:
                 r = amount(row['Gross royalty'])
@@ -311,32 +324,63 @@ def read_sales(path):
     return assets
 
 
-def sales_by_key(args, gaz):
+def read_portfolio(path, gaz):
+    """({asset id: key}, {key: live pictures}), placed by title, then by caption."""
+    where, pics = {}, {}
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rows = csv.DictReader(f)
+        check_columns(path, rows, PORTFOLIO_COLUMNS)
+        for row in rows:
+            title, caption, city = (row[c] or '' for c in ('Title', 'Description', 'City'))
+            london = city.strip().lower() == 'london'
+            keys = gaz.find(title, assume_london=london) or gaz.find(caption, assume_london=london)
+            if not keys:
+                continue
+            key = keys[0]
+            # "Chelsea" in New York is not ours: a London area needs London, or no other city.
+            if not key.startswith('outside:') and city.strip() and 'london' not in f'{city} {title} {caption}'.lower():
+                continue
+            where[row['Id'].strip()] = key
+            if row['Deactivated'] != 'true':
+                pics[key] = pics.get(key, 0) + 1
+    return where, pics
+
+
+def per_picture_scores(earned, pics):
+    """{key: 0-1}: each place's rank by earnings per picture, best 1, so a place
+    isn't ahead just because it has more pictures. Places with few pictures are
+    pulled towards the average: one lucky sale proves little."""
+    mean = sum(earned.values()) / max(1, sum(pics.values()))
+    rate = {k: (max(0, earned.get(k, 0)) + STEADY * mean) / (pics.get(k, 0) + STEADY) for k in {*earned, *pics}}
+    order = sorted(rate.values())
+    return {k: round(order.index(r) / (len(order) - 1), 3) if len(order) > 1 else 1.0 for k, r in rate.items()}
+
+
+def sales_by_key(newest, gaz, where, pics):
     """{key: {'score': 0-1, 'top': [titles]}}; money stays on the Mac."""
-    newest = newest_sales_file(args.downloads)
     if not newest:
-        print('  no dm-sales-YYYY-MM-DD.csv in Downloads: building without sales', file=sys.stderr)
         return {}
-    path, date = newest
-    print(f'  sales from {os.path.basename(path)} ({(dt.date.today() - date).days} days old)', file=sys.stderr)
     per = {}
-    for a in read_sales(path).values():
-        for k in gaz.find(a['t'])[:1]:     # credit the first place a title names
+    for asset, a in read_sales(newest[0]).items():
+        # The portfolio knows the place best; otherwise credit the first place the title names.
+        for k in [where[asset]] if asset in where else gaz.find(a['t'])[:1]:
             p = per.setdefault(k, {'r': 0.0, 'top': []})
             p['r'] += a['r']; p['top'].append((a['r'], a['t']))
     per = {k: p for k, p in per.items() if p['r'] > 0}   # refunds can cancel a place out
     if not per:
         return {}
+    for p in per.values():
+        p['top'] = list(dict.fromkeys(t for _, t in sorted(p['top'], key=lambda x: -x[0])))[:3]
+    if pics:
+        scores = per_picture_scores({k: p['r'] for k, p in per.items()}, pics)
+        return {k: {'score': v, 'top': per[k]['top'] if k in per else []} for k, v in scores.items()}
+    # No portfolio export: go by total earnings.
     # Spread on a log scale between the weakest and strongest place, so one big
     # seller doesn't flatten the rest.
     logs = {k: math.log1p(p['r']) for k, p in per.items()}
     lo, hi = min(logs.values()), max(logs.values())
-    out = {}
-    for k, p in per.items():
-        p['top'].sort(key=lambda x: -x[0])
-        out[k] = {'score': round((logs[k] - lo) / (hi - lo), 3) if hi > lo else 1.0,
-                  'top': list(dict.fromkeys(t for _, t in p['top']))[:3]}
-    return out
+    return {k: {'score': round((logs[k] - lo) / (hi - lo), 3) if hi > lo else 1.0, 'top': p['top']}
+            for k, p in per.items()}
 
 
 def write_json(path, data, **kw):
@@ -371,7 +415,9 @@ def main():
     gaz = Gazetteer(os.path.join(HERE, 'places.json'))
     shoots = getty_shoots(args, gaz, load_lr_times(args.lr))
     posts = blog_posts(args, gaz)
-    sales = sales_by_key(args, gaz)
+    portfolio = newest_export(args.downloads, 'portfolio')
+    where, pics = read_portfolio(portfolio[0], gaz) if portfolio else ({}, {})
+    sales = sales_by_key(newest_export(args.downloads, 'sales'), gaz, where, pics)
 
     areas, outside = {}, {}
     def slot(key):
@@ -401,16 +447,19 @@ def main():
     for k, v in sales.items():
         e = slot(k)
         e['fruit'] = v['score']; e['sold'] = v['top']
+    for k, n in pics.items():
+        slot(k)['pics'] = n
     for e in list(areas.values()) + list(outside.values()):
         e['shoots'].sort(key=lambda s: s['d']); e['blog'].sort(key=lambda b: b['d'])
 
     out = {'app': 'london-list-planner', 'version': 1,
            'builtAt': dt.datetime.now().astimezone().isoformat(timespec='seconds'),
+           'portfolio': portfolio[1].isoformat() if portfolio else None,   # None: no picture counts
            'areas': areas, 'outside': outside}
     write_json(args.out, out, ensure_ascii=False, indent=1)
     timed = sum(1 for s in shoots if s['t'])
     print(f'{len(shoots)} shoots ({timed} with times), {len(posts)} blog posts, '
-          f'sales for {len(sales)} places -> {args.out}')
+          f'sales for {len(sales)} places, picture counts for {len(pics)} -> {args.out}')
 
 
 if __name__ == '__main__':
