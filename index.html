@@ -2254,10 +2254,19 @@ function makeCandidate(name, kind, centre, ps, data) {
   const fruit = data && typeof data.fruit === 'number' ? data.fruit : null;
   const lastPost = blog[blog.length - 1] || null;
 
+  // Your own Getty pictures from here; null when the planner has no portfolio counts.
+  const pics = data && typeof data.pics === 'number' ? data.pics
+    : planner && planner.portfolio && (data || kind === 'area') ? 0 : null;
+  // 1 with no pictures yet, 0.5 at your typical place, towards 0 where you have plenty.
+  const typical = typicalPics();
+  const room = pics !== null && typical ? typical / (typical + pics) : null;
+
   let score = 1.2 * Math.min(route.stops.length, 5) / 5;
   if (planner) {
     if (!last) score += 0.6 + 0.3 * (fruit ?? 0.3);   // new ground for photos
     else score += Math.min(1, monthsSince(last.d) / 6) * (0.4 + 0.6 * (fruit ?? 0.3)) + (seasonsShot.has(season) ? 0 : 0.25);
+    score += 0.4 * (fruit ?? 0.3);                    // sells well
+    if (room !== null) score += 0.4 * room;           // few of your own pictures yet
     if (lastPost && monthsSince(lastPost.d) < 6) score -= 0.15;   // written up recently
   }
   let dist = null;
@@ -2266,10 +2275,18 @@ function makeCandidate(name, kind, centre, ps, data) {
     score -= Math.min(1.5, dist / 10);
   }
   if (kind === 'trip') score -= 0.3;   // the journey eats into half a day
-  if (!route.stops.length && !shoots.length && !blog.length) score = -Infinity;   // nothing to go on
+  if (!route.stops.length && !shoots.length && !blog.length && !pics) score = -Infinity;   // nothing to go on
   const slot = SLOT_PREFERENCE.find(x => !slotsShot.has(x)) || 'morning';
   return { name, kind, centre, route, extra: ps.length - route.stops.length, shoots, blog, last, lastPost,
-           fruit, sold: (data && data.sold) || [], seasonsShot, slotsShot, season, slot, dist, score };
+           fruit, pics, room, sold: (data && data.sold) || [], seasonsShot, slotsShot, season, slot, dist, score };
+}
+
+// The middle count among the places you have pictures from: "typical" for you.
+function typicalPics() {
+  if (!planner || !planner.portfolio) return 0;
+  const n = [...Object.values(planner.areas || {}), ...Object.values(planner.outside || {})]
+    .map(a => a.pics).filter(x => x > 0).sort((a, b) => a - b);
+  return n.length ? n[Math.floor(n.length / 2)] : 0;
 }
 
 function nextCandidates() {
@@ -2309,7 +2326,7 @@ function nextReasons(c) {
     r.push(['Nothing on your list here yet']);
   }
   if (planner) {
-    if (!c.last) r.push(['Not photographed yet']);
+    if (!c.last) r.push([c.pics ? 'No dated shoot on record' : 'Not photographed yet']);
     else {
       const slots = listWords(SLOTS.map(s => s[0]).filter(s => c.slotsShot.has(s)));
       r.push([`Last photographed ${dayMonthYear(c.last.d)} (${c.last.p})` + (slots ? `, ${slots}` : '') +
@@ -2317,8 +2334,21 @@ function nextReasons(c) {
     }
     if (c.fruit !== null) {
       const ex = c.sold[0] ? `, e.g. “${c.sold[0]}”` : '';
-      if (c.fruit >= 0.6) r.push([`Photos from here sell well${ex}`]);
+      if (c.pics !== null) {   // ranked by earnings per picture
+        if (c.fruit >= 0.6) r.push([`Sells well: each picture earns more than at most of your places${ex}`]);
+        else if (c.fruit >= 0.3) r.push([`Sells about average for you, picture for picture${ex}`]);
+        else r.push(['Sells less than most of your places, picture for picture']);
+      }
+      else if (c.fruit >= 0.6) r.push([`Photos from here sell well${ex}`]);
       else if (c.fruit >= 0.3) r.push([`Some sales from here${ex}`]);
+    }
+    if (c.room !== null) {
+      const n = c.pics.toLocaleString('en-GB'), usual = typicalPics().toLocaleString('en-GB');
+      const have = `${n} picture${c.pics !== 1 ? 's' : ''} from here on Getty`;
+      if (!c.pics) r.push(['Room for more: none of your Getty pictures are from here']);
+      else if (c.room >= 0.6) r.push([`Room for more: only ${have} (your typical place has ${usual})`]);
+      else if (c.room > 0.35) r.push([`You have ${have}, about your usual number`]);
+      else r.push([`Well covered: you already have ${have} (your typical place has ${usual})`]);
     }
     if (c.lastPost) r.push([`On Foot: “${c.lastPost.title}”, ${monthYear(c.lastPost.d)}`, { href: c.lastPost.url, label: 'Read' }]);
   }
@@ -2345,7 +2375,7 @@ function renderNext() {
   trips.setAttribute('aria-pressed', String(nextTrips));
   trips.hidden = !(planner && planner.outside && Object.keys(planner.outside).length) && !places.some(p => p.area === FURTHER && !p.visited);
   document.getElementById('next-note').textContent = planner
-    ? `Using your list, ${countShoots()} Getty shoots, ${countPosts()} On Foot posts and sales by area (planner data built ${dayMonthYear(planner.builtAt)}).`
+    ? `Using your list, ${countShoots()} Getty shoots, ${countPosts()} On Foot posts${hasSales() ? ', sales by area' : ''}${planner.portfolio ? ', your own picture counts' : ''} (planner data built ${dayMonthYear(planner.builtAt)}).`
     : 'Using your list only. Load planner data in Backup to add your Getty shoots, On Foot posts and sales.';
   showStaleWarning('next-stale', 'next-stale-text');
 
@@ -2407,6 +2437,9 @@ function renderNext() {
 function countShoots() {
   const all = [...Object.values(planner.areas || {}), ...Object.values(planner.outside || {})];
   return new Set(all.flatMap(a => (a.shoots || []).map(s => s.d + s.p))).size;
+}
+function hasSales() {
+  return [...Object.values(planner.areas || {}), ...Object.values(planner.outside || {})].some(a => typeof a.fruit === 'number');
 }
 function countPosts() {
   const all = [...Object.values(planner.areas || {}), ...Object.values(planner.outside || {})];

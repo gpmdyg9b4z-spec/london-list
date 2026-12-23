@@ -9,6 +9,11 @@ places still on your list. With planner data loaded it also weighs:
 - **On Foot posts**: walks you've already written up (the blog's GitHub copy)
 - **Sales**: a 0–1 score for each area, from a sales CSV that Sergio exports by
   hand. Amounts and customer names never leave the Mac.
+- **Your own pictures**: how many live Getty pictures you have from each area, from
+  a portfolio CSV exported the same way. With it, the sales score goes by earnings
+  per picture, so an area isn't ahead just because you've shot it more.
+
+Upcoming events are not weighed: London List holds no events data.
 
 The planner file is private. It goes to iCloud Drive and from there into Safari
 on the iPhone. It is never part of this repository or the website.
@@ -17,9 +22,10 @@ on the iPhone. It is never part of this repository or the website.
 
 London List says so when the planner data is more than 30 days old.
 
-1. **Sales** (Sergio, by hand, now and then). Export the sales from DeepMeta and
-   save the file in `~/Downloads` as `dm-sales-YYYY-MM-DD.csv`. The newest date in
-   a file name wins. With no such file the planner builds without sales.
+1. **Sales and portfolio** (Sergio, by hand, now and then). Export both from
+   DeepMeta and save them in `~/Downloads` as `dm-sales-YYYY-MM-DD.csv` and
+   `dm-portfolio-YYYY-MM-DD.csv`. The newest date in each file name wins. The
+   planner builds without either or both.
 2. **Build**, one command, with the T7 plugged in and Lightroom closed:
    ```bash
    python3 tools/build_planner.py
@@ -41,6 +47,21 @@ After changing the script, run its tests (made-up data only):
 ```bash
 python3 tools/test_build_planner.py
 ```
+
+## How places are ranked
+
+Each suggestion adds up these parts, and its card says why in words:
+
+| Part | Most it adds |
+|---|---|
+| Places still on your list, on one short walk | 1.2 |
+| Long since the last shoot, more so where pictures sell; or never shot | 1.0 |
+| Pictures from there sell well | 0.4 |
+| Few of your own pictures from there | 0.4 |
+| Never shot in this season | 0.25 |
+
+A recent On Foot post, a day trip and distance (with Near me) take a little off.
+The weights are in `makeCandidate` in `index.html`.
 
 ## Places
 
